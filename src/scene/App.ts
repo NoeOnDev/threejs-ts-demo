@@ -5,6 +5,11 @@ import { createShapeMesh, SHAPE_DEFINITIONS, type Shape, type ShapeDefinition } 
 
 const HOVER_EMISSIVE = new THREE.Color('#333333');
 const MAX_SHAPES = 60;
+/**
+ * Límite de densidad de píxeles. El ejemplo oficial usa `devicePixelRatio` sin límite;
+ * en pantallas 3x eso son 9 veces los píxeles de 1x para una mejora apenas visible.
+ */
+const MAX_PIXEL_RATIO = 2;
 
 /** Posición aleatoria en el aire, con rotación aleatoria para que caigan dando vueltas. */
 function randomDrop(): Pose {
@@ -66,7 +71,6 @@ export class App {
     this.onSelect = onSelect;
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     container.appendChild(this.renderer.domElement);
@@ -88,8 +92,7 @@ export class App {
     SHAPE_DEFINITIONS.forEach((def, i) => this.addShape(def, initialPose(i, SHAPE_DEFINITIONS.length)));
 
     this.timer.connect(document);
-    this.resize();
-    window.addEventListener('resize', this.resize);
+    this.resizeToDisplaySize();
     window.addEventListener('keydown', this.onKeyDown);
     this.renderer.domElement.addEventListener('pointermove', this.onPointerMove);
     this.renderer.domElement.addEventListener('pointerleave', this.onPointerLeave);
@@ -107,7 +110,6 @@ export class App {
   dispose(): void {
     this.disposed = true;
     this.renderer.setAnimationLoop(null);
-    window.removeEventListener('resize', this.resize);
     window.removeEventListener('keydown', this.onKeyDown);
     this.renderer.domElement.removeEventListener('pointermove', this.onPointerMove);
     this.renderer.domElement.removeEventListener('pointerleave', this.onPointerLeave);
@@ -117,11 +119,15 @@ export class App {
     this.physics?.dispose();
     this.physics = null;
 
+    // Mesh, Line (incluye LineSegments/GridHelper) y Points tienen geometría y material
+    // en GPU; las luces con sombra tienen además su propio render target.
     this.scene.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) {
+      if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.Points) {
         obj.geometry.dispose();
         const materials: THREE.Material[] = Array.isArray(obj.material) ? obj.material : [obj.material];
         materials.forEach((m) => m.dispose());
+      } else if (obj instanceof THREE.DirectionalLight) {
+        obj.shadow.dispose();
       }
     });
 
@@ -196,6 +202,10 @@ export class App {
     sun.shadow.camera.right = FLOOR_RADIUS;
     sun.shadow.camera.top = FLOOR_RADIUS;
     sun.shadow.camera.bottom = -FLOOR_RADIUS;
+    // Ajustar near/far al tamaño real de la escena (como el ejemplo oficial
+    // physics_rapier_basic) da más precisión al mapa de sombras que el 0,5–500 por defecto.
+    sun.shadow.camera.near = 1;
+    sun.shadow.camera.far = 40;
     this.scene.add(sun);
   }
 
@@ -222,6 +232,7 @@ export class App {
     } else {
       this.levitate(delta, this.timer.getElapsed());
     }
+    this.resizeToDisplaySize();
     this.updateHover();
     this.controls.update(delta);
     this.renderer.render(this.scene, this.camera);
@@ -240,12 +251,25 @@ export class App {
     this.hovered = next;
   }
 
-  private readonly resize = (): void => {
+  /**
+   * Patrón del manual oficial (responsive-hd-dpi): se comprueba en cada frame si el
+   * canvas tiene el tamaño correcto. Así se detectan tanto cambios de tamaño del
+   * contenedor como de `devicePixelRatio` (p. ej. al mover la ventana a otro monitor),
+   * cosa que el evento `resize` no garantiza. La comprobación es barata.
+   */
+  private resizeToDisplaySize(): void {
     const { clientWidth: width, clientHeight: height } = this.container;
+    if (width === 0 || height === 0) return;
+
+    const pixelRatio = Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO);
+    const canvas = this.renderer.domElement;
+    if (canvas.width === Math.floor(width * pixelRatio) && canvas.height === Math.floor(height * pixelRatio)) return;
+
+    this.renderer.setPixelRatio(pixelRatio);
+    this.renderer.setSize(width, height, false);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(width, height, false);
-  };
+  }
 
   private readonly onPointerMove = (event: PointerEvent): void => {
     const rect = this.renderer.domElement.getBoundingClientRect();
